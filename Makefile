@@ -14,7 +14,9 @@ CC      := $(CROSS)gcc
 OBJCOPY := $(CROSS)objcopy
 QEMU    := qemu-system-riscv64
 
-ARCH_FLAGS := -march=rv64imac -mabi=lp64 -mcmodel=medany
+# zicsr/zifencei are required for csrr/csrw/fence.i but no longer implied
+# by "i" in newer binutils, so they must be listed explicitly.
+ARCH_FLAGS := -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany
 CFLAGS  := $(ARCH_FLAGS) -ffreestanding -nostdlib -nostartfiles -std=c11 \
            -Wall -Wextra -g -O1 -Isrc
 ASFLAGS := $(ARCH_FLAGS) -g
@@ -25,8 +27,10 @@ KERNEL_ELF := $(BUILD)/kernel.elf
 
 SRCS_C := $(wildcard src/*.c)
 SRCS_S := $(wildcard src/*.S)
+# .S objects get a distinct suffix so e.g. trap.c and trap.S don't both
+# want to produce build/trap.o.
 OBJS   := $(patsubst src/%.c,$(BUILD)/%.o,$(SRCS_C)) \
-          $(patsubst src/%.S,$(BUILD)/%.o,$(SRCS_S))
+          $(patsubst src/%.S,$(BUILD)/%.s.o,$(SRCS_S))
 
 QEMU_FLAGS := -machine virt -nographic -bios none -m 128M -kernel $(KERNEL_ELF)
 
@@ -40,7 +44,7 @@ $(BUILD):
 $(BUILD)/%.o: src/%.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/%.o: src/%.S | $(BUILD)
+$(BUILD)/%.s.o: src/%.S | $(BUILD)
 	$(CC) $(ASFLAGS) -c $< -o $@
 
 $(KERNEL_ELF): $(OBJS) linker.ld | $(BUILD)

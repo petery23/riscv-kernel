@@ -6,7 +6,10 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-bash tests/run.sh
+# See test_m1.sh: kmain.c is cumulative, so this has to wait out later
+# milestones' demos too, not just m5's own; m5's scheduler demo alone
+# measured ~8s here.
+bash tests/run.sh 20
 OUT=build/out.txt
 
 mapfile -t lines < <(grep -oE '^task [1-3]$' "$OUT")

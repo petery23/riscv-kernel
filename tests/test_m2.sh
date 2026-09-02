@@ -5,7 +5,9 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-bash tests/run.sh
+# See test_m1.sh: kmain.c is cumulative, so "KERNEL DONE" only appears
+# after the entire chain through the latest milestone finishes.
+bash tests/run.sh 20
 OUT=build/out.txt
 
 prev_line=0

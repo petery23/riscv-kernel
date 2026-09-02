@@ -7,7 +7,8 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-bash tests/run.sh
+# See test_m1.sh: kmain.c is cumulative.
+bash tests/run.sh 20
 OUT=build/out.txt
 
 for id in 1 2 3 4 5; do

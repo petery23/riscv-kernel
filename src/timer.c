@@ -17,17 +17,19 @@
 #define TICK_INTERVAL    (TIMER_FREQ_HZ / 1000UL * TICK_INTERVAL_MS)
 
 static timer_callback_t g_callback = 0;
+static int g_forward_to_smode = 0;
+
+#define SIP_SSIP (1UL << 1)
 
 static void timer_arm_next(void)
 {
 	CLINT_MTIMECMP = CLINT_MTIME + TICK_INTERVAL;
 }
 
-void timer_init(timer_callback_t cb)
+void timer_reenable(void)
 {
 	uint64_t mie, mstatus;
 
-	g_callback = cb;
 	timer_arm_next();
 
 	__asm__ volatile("csrr %0, mie" : "=r"(mie));
@@ -37,6 +39,12 @@ void timer_init(timer_callback_t cb)
 	__asm__ volatile("csrr %0, mstatus" : "=r"(mstatus));
 	mstatus |= MSTATUS_MIE_BIT;
 	__asm__ volatile("csrw mstatus, %0" ::"r"(mstatus));
+}
+
+void timer_init(timer_callback_t cb)
+{
+	g_callback = cb;
+	timer_reenable();
 }
 
 void timer_stop(void)
@@ -53,9 +61,28 @@ void timer_set_callback(timer_callback_t cb)
 	g_callback = cb;
 }
 
+void timer_enable_smode_forwarding(void)
+{
+	g_forward_to_smode = 1;
+}
+
 void timer_on_interrupt(void)
 {
 	timer_arm_next();
+
+	if (g_forward_to_smode) {
+		/* No real S-mode timer source exists in the base CLINT, so
+		 * we fake one: set the (M-mode-writable) SSIP bit and mret
+		 * straight back. Since mideleg delegates SSI to S-mode
+		 * (trap_setup_smode(), trap.c) and S-mode has sie.SSIE +
+		 * sstatus.SIE enabled (scheduler_start(), task.c), this
+		 * immediately re-traps into strap_vector - but this time
+		 * with S-mode's own sepc/sstatus, correctly reflecting
+		 * whichever task instruction was actually interrupted. */
+		__asm__ volatile("csrw sip, %0" ::"r"((uint64_t)SIP_SSIP));
+		return;
+	}
+
 	if (g_callback)
 		g_callback();
 }

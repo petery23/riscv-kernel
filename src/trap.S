@@ -79,14 +79,22 @@ mtrap_vector:
 
 	mret
 
-/* strap_vector - the S-mode counterpart of mtrap_vector above: same
- * register-save shape, but reads/writes the S-mode trap CSRs (scause,
- * sepc, stval) and returns with sret instead of mret. Installed via
- * stvec once the kernel drops to S-mode (Milestone 4). */
+/* strap_vector - the S-mode counterpart of mtrap_vector above, with one
+ * extra wrinkle: Milestone 5's scheduler_tick() can swtch() away in the
+ * middle of handling a trap, suspending this exact call chain (still
+ * sitting on this task's stack) until some *later* tick swtch()es back
+ * into it - by which point other tasks' own traps have very likely run
+ * and overwritten the live sepc/sstatus CSRs with their own values.
+ * Unlike mtrap_vector (which always mrets before anything else can
+ * intervene), sepc/sstatus can't just be read/written directly here -
+ * they have to live in this frame, saved and restored per-task, same
+ * as the GPRs. trap_handler_s gets a pointer to the saved sepc slot
+ * (a3) so the page-fault recovery case can still redirect the resume
+ * address. */
 .align 4
 .global strap_vector
 strap_vector:
-	addi sp, sp, -240
+	addi sp, sp, -256
 	sd x1,   0(sp)
 	sd x3,   8(sp)
 	sd x4,  16(sp)
@@ -121,7 +129,17 @@ strap_vector:
 	csrr a0, scause
 	csrr a1, sepc
 	csrr a2, stval
+	sd a1, 240(sp)          # saved sepc slot (trap_handler_s may rewrite it)
+	csrr t0, sstatus
+	sd t0, 248(sp)          # saved sstatus slot
+
+	addi a3, sp, 240        # &saved sepc, for page-fault recovery
 	call trap_handler_s
+
+	ld t0, 248(sp)
+	csrw sstatus, t0
+	ld t0, 240(sp)
+	csrw sepc, t0
 
 	ld x1,   0(sp)
 	ld x3,   8(sp)
@@ -153,6 +171,6 @@ strap_vector:
 	ld x29,216(sp)
 	ld x30,224(sp)
 	ld x31,232(sp)
-	addi sp, sp, 240
+	addi sp, sp, 256
 
 	sret

@@ -7,6 +7,7 @@
 #include "timer.h"
 #include "pmm.h"
 #include "vm.h"
+#include "task.h"
 #include <stdint.h>
 
 #define M2_TICK_TARGET 10
@@ -165,9 +166,72 @@ static void demo_m4_paging(void)
 	(void)forced_uncompressed_load32((volatile uint32_t *)VM_FAULT_VA);
 }
 
+/* Milestone 5: 3 tasks, round-robin preempted by the timer (forwarded
+ * M-mode -> S-mode as a supervisor software interrupt; see task.c). */
+#define M5_NUM_TASKS   3
+#define M5_MIN_PRINTS  5
+
+/* Indexed 1..M5_NUM_TASKS to match the printed task ids. */
+static volatile int m5_print_count[M5_NUM_TASKS + 1];
+
+/* "Do a little work": wait for at least one more scheduler tick to have
+ * been handled since this loop iteration started. QEMU's virtual clock
+ * tracks real elapsed host time, so a fixed busy-loop iteration count
+ * can't be reliably tuned against it (it was tried - see PROGRESS.md's
+ * Milestone 5 entry); waiting on the tick count instead is exact
+ * regardless of host speed, since it only advances via an actual timer
+ * interrupt, which by this scheduler's round-robin design always also
+ * means this task has been switched away from and back. wfi (rather
+ * than a tight spin) also turned out to matter for real-time pacing:
+ * QEMU's virtual clock is tied to real host time via a callback that a
+ * CPU-bound spin loop was apparently delaying, making ticks take ~3x
+ * the intended ~100ms; idling via wfi instead lets it fire promptly. */
+static void m5_delay(void)
+{
+	uint64_t start = scheduler_ticks();
+	while (scheduler_ticks() == start)
+		__asm__ volatile("wfi");
+}
+
+static void m5_task_body(int id)
+{
+	for (;;) {
+		kprintf("task %d\n", id);
+		m5_print_count[id]++;
+
+		int all_done = 1;
+		for (int i = 1; i <= M5_NUM_TASKS; i++) {
+			if (m5_print_count[i] < M5_MIN_PRINTS) {
+				all_done = 0;
+				break;
+			}
+		}
+		if (all_done)
+			scheduler_stop();
+
+		m5_delay();
+	}
+}
+
+static void m5_task1(void) { m5_task_body(1); }
+static void m5_task2(void) { m5_task_body(2); }
+static void m5_task3(void) { m5_task_body(3); }
+
+static void demo_m5_tasks(void)
+{
+	task_create(m5_task1);
+	task_create(m5_task2);
+	task_create(m5_task3);
+
+	scheduler_start();
+
+	kprintf("SCHED DONE\n");
+}
+
 static void smain(void)
 {
 	demo_m4_paging();
+	demo_m5_tasks();
 
 	kprintf("KERNEL DONE\n");
 	for (;;)
@@ -185,5 +249,16 @@ void kmain(void)
 
 	setup_m4_pagetables();
 	trap_setup_smode();
+
+	/* M2's demo left the M-mode timer disabled (timer_stop()). M5's
+	 * scheduler needs ticks again, but mie is M-mode-only and we
+	 * never return to M-mode after enter_smode() below, so this has
+	 * to happen here. Clear M2's callback first: until scheduler_start()
+	 * (S-mode) turns on S-mode forwarding, any tick that fires in the
+	 * meantime must be a no-op, not re-invoke the finished M2 demo
+	 * (which would print stray "tick 11" and re-disable the timer). */
+	timer_set_callback(0);
+	timer_reenable();
+
 	enter_smode(smain);
 }

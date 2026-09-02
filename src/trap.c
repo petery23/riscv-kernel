@@ -15,6 +15,9 @@
 #define EXC_LOAD_PAGE_FAULT  13
 #define EXC_STORE_PAGE_FAULT 15
 
+#define IRQ_S_SOFT  1
+#define SIP_SSIP    (1UL << 1)
+
 void trap_handler_m(uint64_t cause, uint64_t epc, uint64_t tval)
 {
 	if ((cause & CAUSE_INTERRUPT_BIT) &&
@@ -38,24 +41,46 @@ void trap_init(void)
 	__asm__ volatile("csrw mtvec, %0" ::"r"(addr));
 }
 
-/* trap_handler_s - S-mode trap dispatch (Milestone 4). Only page faults
- * are expected here (medeleg only delegates those); catch them, print
- * the required marker, and recover by skipping the faulting
- * instruction. Every demo load/store that is meant to fault is written
- * with ".option norvc" around it precisely so this "+4" is always
- * correct (see kmain.c's demo_m4_paging()). Anything else is an
- * unexpected exception - fatal, same as trap_handler_m. */
-void trap_handler_s(uint64_t cause, uint64_t epc, uint64_t tval)
+/* trap_handler_s - S-mode trap dispatch. Two expected cases:
+ *  - a page fault (Milestone 4; medeleg only delegates the three page
+ *    fault causes): print the required marker and recover by skipping
+ *    the faulting instruction. Every demo load/store that is meant to
+ *    fault is written with ".option norvc" around it precisely so this
+ *    "+4" is always correct (see kmain.c's demo_m4_paging()).
+ *  - a supervisor software interrupt (Milestone 5; injected by
+ *    trap_handler_m below to forward the machine timer tick into
+ *    S-mode - see timer.c): clear it and hand off to the scheduler.
+ *
+ * epc_slot points at strap_vector's saved-sepc stack slot, not the live
+ * sepc CSR. That matters once tasks exist (M5): scheduler_tick() can
+ * swtch() away in the middle of handling a trap, suspending this whole
+ * call chain on the interrupted task's own stack until some later tick
+ * swtch()es back into it - by which point other tasks' own traps have
+ * very likely run and overwritten the live sepc CSR with their own
+ * value. Writing through epc_slot instead updates only this task's own
+ * saved frame, which strap_vector's epilogue restores into sepc right
+ * before its sret, however much later that turns out to be.
+ *
+ * Anything else is an unexpected exception - fatal, same as
+ * trap_handler_m. */
+void trap_handler_s(uint64_t cause, uint64_t epc, uint64_t tval,
+		     uint64_t *epc_slot)
 {
 	uint64_t code = cause & CAUSE_CODE_MASK;
 	int is_interrupt = (cause & CAUSE_INTERRUPT_BIT) != 0;
+
+	if (is_interrupt && code == IRQ_S_SOFT) {
+		__asm__ volatile("csrc sip, %0" ::"r"((uint64_t)SIP_SSIP));
+		extern void scheduler_tick(void);
+		scheduler_tick();
+		return;
+	}
 
 	if (!is_interrupt && (code == EXC_INSN_PAGE_FAULT ||
 			       code == EXC_LOAD_PAGE_FAULT ||
 			       code == EXC_STORE_PAGE_FAULT)) {
 		kprintf("PAGE FAULT CAUGHT\n");
-		uint64_t resume = epc + 4;
-		__asm__ volatile("csrw sepc, %0" ::"r"(resume));
+		*epc_slot = epc + 4;
 		return;
 	}
 
@@ -80,6 +105,16 @@ void trap_setup_smode(void)
 	medeleg |= MEDELEG_INSN_PAGE_FAULT | MEDELEG_LOAD_PAGE_FAULT |
 		   MEDELEG_STORE_PAGE_FAULT;
 	__asm__ volatile("csrw medeleg, %0" ::"r"(medeleg));
+
+	/* mideleg is M-mode-only, so this has to happen here even though
+	 * it's not used until Milestone 5: delegate supervisor software
+	 * interrupts to S-mode so the fake "timer tick" trap_handler_m
+	 * injects via sip.SSIP (machine timer interrupts themselves can
+	 * never be delegated) traps straight to strap_vector. */
+	uint64_t mideleg;
+	__asm__ volatile("csrr %0, mideleg" : "=r"(mideleg));
+	mideleg |= SIP_SSIP;
+	__asm__ volatile("csrw mideleg, %0" ::"r"(mideleg));
 
 	/* Without at least one active PMP (Physical Memory Protection)
 	 * entry, the privileged spec has S/U-mode access to memory fail

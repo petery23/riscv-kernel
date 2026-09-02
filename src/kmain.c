@@ -6,6 +6,7 @@
 #include "trap.h"
 #include "timer.h"
 #include "pmm.h"
+#include "vm.h"
 #include <stdint.h>
 
 #define M2_TICK_TARGET 10
@@ -79,6 +80,100 @@ static void demo_m3_pmm(void)
 		pmm_free_page(m3_drain_buf[i]);
 }
 
+/* Milestone 4: build Sv39 page tables, switch to S-mode, then run the
+ * paging demo (which must run in S-mode, since that's the mode paging
+ * actually applies to) from smain() below. Once we drop to S-mode via
+ * enter_smode() we never come back to M-mode, so everything past this
+ * point in the boot sequence - including "KERNEL DONE" - lives in
+ * smain(), not kmain(). */
+#define UART_BASE 0x10000000UL
+#define UART_MAP_SIZE 0x1000UL
+
+#define CLINT_BASE 0x02000000UL
+#define CLINT_MAP_SIZE 0x10000UL
+
+#define RAM_BASE 0x80000000UL
+#define RAM_SIZE (128UL * 1024 * 1024)
+
+#define VM_DEMO_VA    0x40000000UL
+#define VM_DEMO_MAGIC 0xDEADBEEFUL
+#define VM_FAULT_VA   0x50000000UL
+
+static uint64_t *g_root;
+
+static void smain(void) __attribute__((noreturn));
+
+static void setup_m4_pagetables(void)
+{
+	g_root = vm_root_create();
+	if (!g_root) {
+		kprintf("PAGING FAIL\n");
+		kprintf("KERNEL DONE\n");
+		for (;;)
+			__asm__ volatile("wfi");
+	}
+
+	vm_identity_map_range(g_root, RAM_BASE, RAM_SIZE,
+			       PTE_R | PTE_W | PTE_X);
+	vm_identity_map_range(g_root, UART_BASE, UART_MAP_SIZE, PTE_R | PTE_W);
+	vm_identity_map_range(g_root, CLINT_BASE, CLINT_MAP_SIZE,
+			       PTE_R | PTE_W);
+
+	vm_enable(g_root);
+}
+
+/* Forces a plain 4-byte `lw` (no compressed `c.lw` substitution), so the
+ * S-mode trap handler can recover deterministically by adding exactly 4
+ * to sepc - see trap_handler_s() in trap.c. */
+static uint32_t forced_uncompressed_load32(volatile uint32_t *addr)
+{
+	uint32_t v;
+	__asm__ volatile(".option push\n"
+			  ".option norvc\n"
+			  "lw %0, 0(%1)\n"
+			  ".option pop\n"
+			  : "=r"(v)
+			  : "r"(addr));
+	return v;
+}
+
+static void demo_m4_paging(void)
+{
+	void *demo_page = pmm_alloc_page();
+	int mapped = demo_page &&
+		     vm_map(g_root, VM_DEMO_VA, (uint64_t)demo_page,
+			    PTE_R | PTE_W) == 0;
+
+	if (mapped) {
+		volatile uint32_t *phys = (volatile uint32_t *)demo_page;
+		volatile uint32_t *virt = (volatile uint32_t *)VM_DEMO_VA;
+
+		*phys = (uint32_t)VM_DEMO_MAGIC;
+		__asm__ volatile("sfence.vma zero, zero");
+
+		if (*virt == (uint32_t)VM_DEMO_MAGIC)
+			kprintf("PAGING OK\n");
+		else
+			kprintf("PAGING FAIL\n");
+	} else {
+		kprintf("PAGING FAIL\n");
+	}
+
+	/* VM_FAULT_VA is deliberately never mapped: this load must fault,
+	 * caught + recovered by trap_handler_s (Milestone 4's protection
+	 * check). */
+	(void)forced_uncompressed_load32((volatile uint32_t *)VM_FAULT_VA);
+}
+
+static void smain(void)
+{
+	demo_m4_paging();
+
+	kprintf("KERNEL DONE\n");
+	for (;;)
+		__asm__ volatile("wfi");
+}
+
 void kmain(void)
 {
 	uart_init();
@@ -88,7 +183,7 @@ void kmain(void)
 	demo_m2_timer();
 	demo_m3_pmm();
 
-	kprintf("KERNEL DONE\n");
-	for (;;)
-		__asm__ volatile("wfi");
+	setup_m4_pagetables();
+	trap_setup_smode();
+	enter_smode(smain);
 }

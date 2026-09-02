@@ -177,8 +177,7 @@ static volatile int m5_print_count[M5_NUM_TASKS + 1];
 /* "Do a little work": wait for at least one more scheduler tick to have
  * been handled since this loop iteration started. QEMU's virtual clock
  * tracks real elapsed host time, so a fixed busy-loop iteration count
- * can't be reliably tuned against it (it was tried - see PROGRESS.md's
- * Milestone 5 entry); waiting on the tick count instead is exact
+ * can't be reliably tuned against it (it was tried); waiting on the tick count instead is exact
  * regardless of host speed, since it only advances via an actual timer
  * interrupt, which by this scheduler's round-robin design always also
  * means this task has been switched away from and back. wfi (rather

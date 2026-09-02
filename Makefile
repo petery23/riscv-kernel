@@ -1,4 +1,4 @@
-# Build/test driver for the tiny RISC-V kernel. See SPEC.md for the full spec.
+# Build/test driver for the tiny RISC-V kernel.
 
 CROSS ?= $(shell if command -v riscv64-unknown-elf-gcc >/dev/null 2>&1; then \
 	          echo riscv64-unknown-elf-; \

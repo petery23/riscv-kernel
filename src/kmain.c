@@ -228,10 +228,55 @@ static void demo_m5_tasks(void)
 	kprintf("SCHED DONE\n");
 }
 
+/* Milestone 6: 5 short-lived tasks in their own scheduling session
+ * (task_reset_session() - M5's 3 tasks are left exactly as suspended
+ * and are not part of this round-robin). Each spawns, yields a couple
+ * of times ("do a little work"), and exits; task_exit() frees its
+ * stack back to pmm (reclaimed lazily - see task.c - so task_reap()
+ * catches anything not yet reclaimed before the free-count check). */
+static void m6_task_body(int id)
+{
+	kprintf("spawned %d\n", id);
+	task_yield();
+	task_yield();
+	kprintf("exiting %d\n", id);
+	task_exit();
+}
+
+static void m6_task1(void) { m6_task_body(1); }
+static void m6_task2(void) { m6_task_body(2); }
+static void m6_task3(void) { m6_task_body(3); }
+static void m6_task4(void) { m6_task_body(4); }
+static void m6_task5(void) { m6_task_body(5); }
+
+static void demo_m6_lifecycle(void)
+{
+	task_reset_session();
+
+	size_t before = pmm_free_count();
+	kprintf("PMM_LIFECYCLE_BEFORE %d\n", (int)before);
+
+	task_create(m6_task1);
+	task_create(m6_task2);
+	task_create(m6_task3);
+	task_create(m6_task4);
+	task_create(m6_task5);
+
+	scheduler_start();
+	task_reap();
+
+	size_t after = pmm_free_count();
+	kprintf("PMM_LIFECYCLE_AFTER %d\n", (int)after);
+
+	if (before == after)
+		kprintf("LIFECYCLE OK\n");
+}
+
 static void smain(void)
 {
 	demo_m4_paging();
 	demo_m5_tasks();
+	demo_m6_lifecycle();
 
 	kprintf("KERNEL DONE\n");
 	for (;;)

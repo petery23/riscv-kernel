@@ -57,8 +57,36 @@ static void print_int(long v)
 	}
 }
 
+/* Once tasks exist (M5/M6), a real timer tick can preempt a task in
+ * the middle of a kprintf() call - between individual uart_putc()s,
+ * same as anywhere else - and switch to a different task that also
+ * prints, interleaving the two calls' characters into one torn line.
+ * Making the whole call atomic w.r.t. interrupts avoids that. This has
+ * to save/restore sstatus.SIE rather than just disabling then
+ * unconditionally re-enabling it: kprintf() is also called from inside
+ * trap handlers (e.g. trap_handler_s's "PAGE FAULT CAUGHT"), which
+ * already run with interrupts disabled and must stay that way until
+ * their own sret - unconditionally turning them back on here would
+ * behave the same as sstatus, so this works whether called from
+ * M-mode or S-mode. */
+static uint64_t console_lock(void)
+{
+	uint64_t sstatus;
+	__asm__ volatile("csrr %0, sstatus" : "=r"(sstatus));
+	__asm__ volatile("csrci sstatus, 0x2");
+	return sstatus & 0x2;
+}
+
+static void console_unlock(uint64_t was_enabled)
+{
+	if (was_enabled)
+		__asm__ volatile("csrsi sstatus, 0x2");
+}
+
 void kprintf(const char *fmt, ...)
 {
+	uint64_t was_enabled = console_lock();
+
 	__builtin_va_list ap;
 	__builtin_va_start(ap, fmt);
 
@@ -98,4 +126,5 @@ void kprintf(const char *fmt, ...)
 	}
 done:
 	__builtin_va_end(ap);
+	console_unlock(was_enabled);
 }
